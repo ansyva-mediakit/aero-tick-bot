@@ -1,0 +1,39 @@
+name: Tick watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tick-watcher
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check pool tick
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          POOL_ADDRESS: ${{ vars.POOL_ADDRESS }}
+          # 0 = light mode: one check per launch. 270 = fast mode: stays ~4.5 min, checks every 20 s.
+          RUN_SECONDS: ${{ vars.RUN_SECONDS }}
+        run: python3 monitor.py
+
+      - name: Save state
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "tick-watcher"
+            git config user.email "tick-watcher@users.noreply.github.com"
+            git add state.json
+            git commit -m "update state"
+            git push
+          fi
