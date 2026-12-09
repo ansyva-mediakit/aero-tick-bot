@@ -1,1 +1,19 @@
-{}
+{
+  "watch_tick": -2234,
+  "paused": false,
+  "alert_active": false,
+  "last_alert_ts": 0,
+  "seen_min": null,
+  "seen_max": null,
+  "out_swaps": 0,
+  "last_block": 68318956,
+  "last_tick": -2234,
+  "tg_offset": 0,
+  "rpc_fail_count": 0,
+  "pool_meta": {
+    "sym0": "WETH",
+    "dec0": 18,
+    "sym1": "wstETH",
+    "dec1": 18
+  }
+}
