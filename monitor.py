@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Tick watcher for an Aerodrome Slipstream (CL) pool on Base.
 
-GitHub Actions starts this script every ~5 minutes. Each launch stays alive
-for about 4.5 minutes and, every ~20 seconds:
-  * answers Telegram buttons/commands almost instantly (long polling),
+GitHub Actions starts this script every ~5-15 minutes. Each launch:
+  * answers Telegram buttons/commands sent since the last launch,
   * reads every Swap event since the last check (so even a 10-second jump
     out of the tick and back is caught, like Tenderly did),
   * reads the current tick (slot0).
+Set the repo variable RUN_SECONDS=270 for "fast mode" (stays ~4.5 min, checks every 20 s).
 
 Once the price leaves the watched tick, the alert is "latched": it repeats
 every 5 minutes, even if the price bounced back, until you press
@@ -33,7 +33,7 @@ RPC_URLS = [u.strip() for u in (
 RUN_SECONDS = int(os.environ.get("RUN_SECONDS") or "0")    # 0 = one check per launch (light mode)
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "20"))  # Telegram long-poll = pause between checks
 REPEAT_SECONDS = 240                                      # repeat alert on every launch (~5 min)
-MAX_LOG_BLOCKS = 5000                                     # ~2.8 h of Base blocks
+MAX_LOG_BLOCKS = 30000                                    # how far back to scan swaps after a long pause
 LOG_CHUNK = 1000
 
 SEL_SLOT0 = "0x3850c7bd"
