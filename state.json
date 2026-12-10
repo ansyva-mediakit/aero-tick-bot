@@ -6,9 +6,9 @@
   "seen_min": null,
   "seen_max": null,
   "out_swaps": 0,
-  "last_block": 68586145,
+  "last_block": 68587874,
   "last_tick": -2234,
-  "tg_offset": 800549259,
+  "tg_offset": 800549260,
   "rpc_fail_count": 0,
   "pool_meta": {
     "sym0": "WETH",
