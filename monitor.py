@@ -1,43 +1,28 @@
 #!/usr/bin/env python3
-"""Tick watcher for Aerodrome Slipstream (CL) pools on Base.
+"""Tick watcher for an Aerodrome Slipstream (CL) pool on Base.
 
-Watches several pools (wstETH/WETH and cbETH/WETH). Each launch (GitHub Actions,
-started every ~5 minutes by cron-job.org):
-  * answers Telegram buttons/commands,
-  * reads every Swap event since the last check (so even a short jump out of
-    the tick and back is caught) and the current tick (slot0) of every pool,
-  * alerts when the price leaves the watched tick; the alert repeats until you
-    take a new tick, set one with /tick or pause that pool.
-For cbETH it also compares the Aerodrome price with Coinbase's wrap rate
-(api.exchange.coinbase.com/wrapped-assets/CBETH, refreshed once a day).
+GitHub Actions starts this script every ~5-15 minutes. Each launch:
+  * answers Telegram buttons/commands sent since the last launch,
+  * reads every Swap event since the last check (so even a 10-second jump
+    out of the tick and back is caught, like Tenderly did),
+  * reads the current tick (slot0).
 Set the repo variable RUN_SECONDS=270 for "fast mode" (stays ~4.5 min, checks every 20 s).
+
+Once the price leaves the watched tick, the alert is "latched": it repeats
+every 5 minutes, even if the price bounced back, until you press
+"Take current tick", set a tick with /tick, or press "Pause".
 
 Only the Python standard library is used. State lives in state.json.
 """
 
 import json
-import math
 import os
 import time
 import urllib.request
-from datetime import datetime, timedelta, timezone
-
-try:
-    from zoneinfo import ZoneInfo
-    LOCAL_TZ = ZoneInfo("Europe/Warsaw")
-except Exception:  # pragma: no cover
-    LOCAL_TZ = timezone(timedelta(hours=1))
 
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 
-POOLS = {
-    "wst": {"name": "wstETH/WETH", "address": "0x7f5964d8130D4F0c2ed9e7A4d6516bDdC218ce95"},
-    "cb": {"name": "cbETH/WETH", "address": "0x03bf20662F76312aEc31EF28d4a024E1ECa108Af",
-           "coinbase": "CBETH", "lst": "cbETH"},
-}
-ALIASES = {"wst": "wst", "wsteth": "wst", "w": "wst", "lido": "wst",
-           "cb": "cb", "cbeth": "cb", "c": "cb", "coinbase": "cb"}
-
+POOL = os.environ.get("POOL_ADDRESS") or "0x7f5964d8130D4F0c2ed9e7A4d6516bDdC218ce95"
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = str(os.environ.get("TELEGRAM_CHAT_ID", "")).strip()
 RPC_URLS = [u.strip() for u in (
@@ -50,8 +35,6 @@ POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "20"))  # Telegram long-poll =
 REPEAT_SECONDS = 240                                      # repeat alert on every launch (~5 min)
 MAX_LOG_BLOCKS = 30000                                    # how far back to scan swaps after a long pause
 LOG_CHUNK = 1000
-COINBASE_REFRESH_LOCAL = (17, 15)                         # Coinbase updates the rate once a day
-LN_TICK = math.log(1.0001)
 
 SEL_SLOT0 = "0x3850c7bd"
 SEL_TOKEN0 = "0x0dfe1681"
@@ -61,7 +44,9 @@ SEL_DECIMALS = "0x313ce567"
 # keccak("Swap(address,address,int256,int256,uint160,uint128,int24)")
 SWAP_TOPIC = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
 
-POOL_DEFAULT = {
+BTN_TAKE, BTN_PAUSE, BTN_RESUME, BTN_STATUS = "take", "pause", "resume", "status"
+
+DEFAULT_STATE = {
     "watch_tick": None,      # tick we watch; None = take current tick on first run
     "paused": False,
     "alert_active": False,   # latched once the price left the tick
@@ -71,9 +56,10 @@ POOL_DEFAULT = {
     "out_swaps": 0,          # swaps outside the tick since the alert started
     "last_block": None,      # last block scanned for Swap events
     "last_tick": None,
+    "tg_offset": 0,
+    "rpc_fail_count": 0,
     "pool_meta": None,
 }
-POOL_KEYS = list(POOL_DEFAULT)
 
 
 # ------------------------------------------------------------------ RPC
@@ -81,7 +67,7 @@ POOL_KEYS = list(POOL_DEFAULT)
 def http_json(url, payload=None, timeout=20):
     data = None if payload is None else json.dumps(payload).encode()
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json",
-                                                          "User-Agent": "tick-watcher/3.0"})
+                                                          "User-Agent": "tick-watcher/2.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
 
@@ -129,21 +115,21 @@ def decode_string(hexstr):
             return "?"
 
 
-def read_tick(addr):
-    return to_int24(words(eth_call(addr, SEL_SLOT0))[1])
+def read_tick():
+    return to_int24(words(eth_call(POOL, SEL_SLOT0))[1])
 
 
 def latest_block():
     return int(rpc("eth_blockNumber", []), 16)
 
 
-def swap_ticks(addr, from_block, to_block):
+def swap_ticks(from_block, to_block):
     """Ticks of every Swap event in [from_block, to_block]."""
     ticks = []
     start = from_block
     while start <= to_block:
         end = min(start + LOG_CHUNK - 1, to_block)
-        logs = rpc("eth_getLogs", [{"address": addr, "topics": [SWAP_TOPIC],
+        logs = rpc("eth_getLogs", [{"address": POOL, "topics": [SWAP_TOPIC],
                                     "fromBlock": hex(start), "toBlock": hex(end)}])
         for log in logs:
             w = words(log["data"])
@@ -153,99 +139,28 @@ def swap_ticks(addr, from_block, to_block):
     return ticks
 
 
-def read_meta(addr):
+def read_meta():
     meta = {}
     for side, sel in (("0", SEL_TOKEN0), ("1", SEL_TOKEN1)):
-        taddr = "0x" + words(eth_call(addr, sel))[0][-40:]
+        addr = "0x" + words(eth_call(POOL, sel))[0][-40:]
         try:
-            sym = decode_string(eth_call(taddr, SEL_SYMBOL))
+            sym = decode_string(eth_call(addr, SEL_SYMBOL))
         except Exception:
-            sym = taddr[:8]
+            sym = addr[:8]
         try:
-            dec = int(words(eth_call(taddr, SEL_DECIMALS))[0], 16)
+            dec = int(words(eth_call(addr, SEL_DECIMALS))[0], 16)
         except Exception:
             dec = 18
         meta["sym" + side], meta["dec" + side] = sym, dec
     return meta
 
 
-def price0(tick, meta):
-    """Price of token0 in token1."""
-    return (1.0001 ** tick) * (10 ** (meta["dec0"] - meta["dec1"]))
-
-
 def price_text(tick, meta):
     if not meta or tick is None:
         return ""
-    p = price0(tick, meta)
+    p = (1.0001 ** tick) * (10 ** (meta["dec0"] - meta["dec1"]))
     return (f"1 {meta['sym0']} = {p:.6f} {meta['sym1']}\n"
             f"1 {meta['sym1']} = {1 / p:.6f} {meta['sym0']}")
-
-
-# -------------------------------------------------------------- Coinbase
-
-def local_now():
-    return datetime.now(LOCAL_TZ)
-
-
-def coinbase_due(cbs):
-    """Refresh once a day, after COINBASE_REFRESH_LOCAL Warsaw time."""
-    if not cbs or not cbs.get("rate"):
-        return True
-    fetched = datetime.fromtimestamp(cbs.get("ts", 0), LOCAL_TZ)
-    now = local_now()
-    h, m = COINBASE_REFRESH_LOCAL
-    boundary = now.replace(hour=h, minute=m, second=0, microsecond=0)
-    if now < boundary:
-        boundary -= timedelta(days=1)
-    return fetched < boundary
-
-
-def refresh_coinbase(state, force=False):
-    cbs = state.setdefault("coinbase", {})
-    if not force and not coinbase_due(cbs):
-        return
-    try:
-        data = http_json("https://api.exchange.coinbase.com/wrapped-assets/CBETH")
-        rate = float(data["conversion_rate"])
-        if rate > 0:
-            if cbs.get("rate") and abs(rate - cbs["rate"]) > 1e-12:
-                cbs["prev_rate"] = cbs["rate"]
-            cbs.update(rate=rate, ts=time.time(),
-                       redeem_days=data.get("redeem_time_estimate_days"), apy=data.get("apy"))
-    except Exception as e:
-        print(f"coinbase fetch failed: {e}")
-
-
-def coinbase_text(key, tick, state):
-    """'Aero дороже/дешевле Coinbase на N тиков' for the cbETH pool."""
-    cfg = POOLS[key]
-    meta = state["pools"][key].get("pool_meta")
-    cbs = state.get("coinbase") or {}
-    rate = cbs.get("rate")
-    if not cfg.get("coinbase") or not meta or tick is None or not rate:
-        return ""
-    lst = cfg["lst"]
-    p = price0(tick, meta)
-    if meta["sym0"].lower() == lst.lower():
-        aero = p                       # WETH per cbETH
-        ref_tick = math.log(rate / (10 ** (meta["dec0"] - meta["dec1"]))) / LN_TICK
-    elif meta["sym1"].lower() == lst.lower():
-        aero = 1 / p
-        ref_tick = -math.log(rate * (10 ** (meta["dec0"] - meta["dec1"]))) / LN_TICK
-    else:
-        return ""
-    diff = math.log(aero / rate) / LN_TICK   # >0: cbETH дороже на Aerodrome
-    pct = (aero / rate - 1) * 100
-    when = datetime.fromtimestamp(cbs.get("ts", 0), LOCAL_TZ).strftime("%d.%m %H:%M")
-    if abs(diff) < 0.5:
-        verdict = "Aero ≈ Coinbase (разница меньше 1 тика)"
-    elif diff > 0:
-        verdict = f"🔴 Aero ДОРОЖЕ Coinbase на {diff:.1f} тика ({pct:+.3f}%): риск арбитража вниз"
-    else:
-        verdict = f"🟢 Aero ДЕШЕВЛЕ Coinbase на {abs(diff):.1f} тика ({pct:+.3f}%): есть запас вверх"
-    return (f"Coinbase: 1 {lst} = {rate:.6f} ETH (курс от {when}), тик-эталон ≈ {ref_tick:.0f}\n"
-            f"Aero: 1 {lst} = {aero:.6f} WETH\n{verdict}")
 
 
 # ------------------------------------------------------------- Telegram
@@ -261,132 +176,57 @@ def tg(method, payload, timeout=20):
         return {"ok": False}
 
 
-def keyboard(state, key=None):
-    if key is None:  # general menu: one row per pool
-        rows = []
-        for k, cfg in POOLS.items():
-            rows.append([{"text": f"📍 {cfg['name']}: взять тик", "callback_data": f"take:{k}"}])
-        rows.append([{"text": "ℹ️ Статус всех пулов", "callback_data": "status:all"}])
-        return {"inline_keyboard": rows}
-    p = state["pools"][key]
-    short = POOLS[key]["name"].split("/")[0]
-    second = ({"text": "▶️ Возобновить", "callback_data": f"resume:{key}"} if p["paused"]
-              else {"text": "⏸ Пауза", "callback_data": f"pause:{key}"})
+def keyboard(paused):
+    second = ({"text": "▶️ Возобновить", "callback_data": BTN_RESUME} if paused
+              else {"text": "⏸ Пауза", "callback_data": BTN_PAUSE})
     return {"inline_keyboard": [
-        [{"text": f"📍 Взять текущий тик {short}", "callback_data": f"take:{key}"}],
-        [second, {"text": "ℹ️ Статус", "callback_data": f"status:{key}"}],
+        [{"text": "📍 Взять текущий тик", "callback_data": BTN_TAKE}],
+        [second, {"text": "ℹ️ Статус", "callback_data": BTN_STATUS}],
     ]}
 
 
-def send(text, state, key=None):
-    tg("sendMessage", {"chat_id": CHAT_ID, "text": text, "reply_markup": keyboard(state, key)})
+def send(text, state):
+    tg("sendMessage", {"chat_id": CHAT_ID, "text": text, "reply_markup": keyboard(state["paused"])})
 
 
 # ---------------------------------------------------------------- logic
 
-def title(key):
-    return f"[{POOLS[key]['name']}]"
+def reset_alert(state):
+    state.update(alert_active=False, last_alert_ts=0, seen_min=None, seen_max=None, out_swaps=0)
 
 
-def reset_alert(p):
-    p.update(alert_active=False, last_alert_ts=0, seen_min=None, seen_max=None, out_swaps=0)
-
-
-def set_watch(state, key, tick, reason):
-    p = state["pools"][key]
-    p["watch_tick"] = tick
-    p["paused"] = False
-    reset_alert(p)
+def set_watch(state, tick, reason):
+    state["watch_tick"] = tick
+    state["paused"] = False
+    reset_alert(state)
     try:  # ignore swaps that happened before this moment
-        p["last_block"] = latest_block()
+        state["last_block"] = latest_block()
     except Exception as e:
         print(f"latest_block failed: {e}")
-    extra = coinbase_text(key, tick, state)
-    send(f"📍 {title(key)} {reason}. Слежу за тиком {tick}.\n{price_text(tick, p.get('pool_meta'))}"
-         + (f"\n{extra}" if extra else "") + "\nНапишу, как только цена выйдет из этого тика.", state, key)
+    meta = state.get("pool_meta")
+    send(f"📍 {reason}. Слежу за тиком {tick}.\n{price_text(tick, meta)}\n"
+         f"Напишу, как только цена выйдет из этого тика.", state)
 
 
-def range_text(p):
-    lo, hi = p["seen_min"], p["seen_max"]
+def range_text(state):
+    lo, hi = state["seen_min"], state["seen_max"]
     if lo is None:
         return ""
     span = f"в тике {lo}" if lo == hi else f"в тиках от {lo} до {hi}"
-    swaps = f", свопов вне тика: {p['out_swaps']}" if p["out_swaps"] else ""
+    swaps = f", свопов вне тика: {state['out_swaps']}" if state["out_swaps"] else ""
     return f"Цена побывала {span}{swaps}."
 
 
-def status_text(state, key):
-    p = state["pools"][key]
-    w, t = p["watch_tick"], p["last_tick"]
-    lines = [f"ℹ️ {title(key)}", f"Отслеживаемый тик: {w}", f"Текущий тик: {t}"]
+def status_text(state):
+    w, t = state["watch_tick"], state["last_tick"]
+    lines = ["ℹ️ Статус", f"Отслеживаемый тик: {w}", f"Текущий тик: {t}"]
     if w is not None and t is not None:
         lines.append("Сейчас в тике ✅" if t == w else f"Сейчас вне тика ⚠️ (сдвиг {t - w:+d})")
-    if p["alert_active"]:
-        lines.append("Тревога активна: цена выходила из тика. " + range_text(p))
-    lines.append("Оповещения: на паузе ⏸" if p["paused"] else "Оповещения: включены ▶️")
-    lines.append(price_text(t, p.get("pool_meta")))
-    lines.append(coinbase_text(key, t, state))
+    if state["alert_active"]:
+        lines.append("Тревога активна: цена выходила из тика. " + range_text(state))
+    lines.append("Оповещения: на паузе ⏸" if state["paused"] else "Оповещения: включены ▶️")
+    lines.append(price_text(t, state.get("pool_meta")))
     return "\n".join(l for l in lines if l)
-
-
-def help_text():
-    return ("Команды:\n"
-            "/status — статус обоих пулов\n"
-            "/take wst | /take cb — взять текущий тик\n"
-            "/tick cb 1351 — задать тик вручную\n"
-            "/pause cb, /resume cb — пауза пула (без названия = оба)\n"
-            "/coinbase — cbETH: Aero против Coinbase (обновить курс)\n"
-            "Пулы: wst = wstETH/WETH, cb = cbETH/WETH")
-
-
-def parse_pool(word):
-    return ALIASES.get((word or "").lower())
-
-
-def do_action(state, action, key, arg=None):
-    keys = [key] if key else list(POOLS)
-    if action == "take":
-        for k in keys:
-            try:
-                t = read_tick(POOLS[k]["address"])
-                state["pools"][k]["last_tick"] = t
-                set_watch(state, k, t, "Новый тик сохранён")
-            except Exception as e:
-                send(f"❗ {title(k)} Не смог прочитать тик ({e}). Задайте вручную: /tick {k} <число>", state, k)
-    elif action == "tick":
-        try:
-            set_watch(state, key, int(arg), "Тик задан вручную")
-        except (TypeError, ValueError):
-            send("Напишите так: /tick cb 1351  или  /tick wst -2234", state)
-    elif action == "pause":
-        for k in keys:
-            state["pools"][k]["paused"] = True
-            reset_alert(state["pools"][k])
-            send(f"⏸ {title(k)} Оповещения на паузе. Последний тик: {state['pools'][k]['last_tick']}.", state, k)
-    elif action == "resume":
-        for k in keys:
-            p = state["pools"][k]
-            p["paused"] = False
-            reset_alert(p)
-            try:
-                p["last_block"] = latest_block()
-            except Exception:
-                pass
-            send(f"▶️ {title(k)} Оповещения включены. Слежу за тиком {p['watch_tick']}.", state, k)
-    elif action == "status":
-        for k in keys:
-            send(status_text(state, k), state, k)
-    elif action == "coinbase":
-        refresh_coinbase(state, force=True)
-        k = "cb"
-        t = state["pools"][k]["last_tick"]
-        cbs = state.get("coinbase") or {}
-        extra = ""
-        if cbs.get("redeem_days"):
-            extra = f"\nВывод из обёртки на Coinbase: ~{float(cbs['redeem_days']):.1f} дн."
-        send((coinbase_text(k, t, state) or "Курс Coinbase пока недоступен.") + extra, state, k)
-    else:
-        send(help_text(), state)
 
 
 def handle_updates(state, wait):
@@ -398,89 +238,96 @@ def handle_updates(state, wait):
         return
     for upd in res.get("result", []):
         state["tg_offset"] = upd["update_id"] + 1
-        action, key, arg, chat = "help", None, None, None
+        action, arg, chat = None, None, None
         if "callback_query" in upd:
             cq = upd["callback_query"]
             chat = str(cq.get("message", {}).get("chat", {}).get("id", ""))
-            data = cq.get("data") or ""
-            action, _, k = data.partition(":")
-            key = None if k in ("", "all") else parse_pool(k)
-            if not key and k and k != "all":   # legacy buttons from the one-pool version
-                key = "wst"
-            if data in ("take", "pause", "resume", "status"):
-                action, key = data, "wst"
+            action = cq.get("data")
             tg("answerCallbackQuery", {"callback_query_id": cq["id"]})
         elif "message" in upd:
             msg = upd["message"]
             chat = str(msg.get("chat", {}).get("id", ""))
             parts = (msg.get("text") or "").strip().split()
-            cmd = parts[0].split("@")[0].lower().lstrip("/") if parts else ""
-            rest = parts[1:]
-            if rest and parse_pool(rest[0]):
-                key, rest = parse_pool(rest[0]), rest[1:]
-            arg = rest[0] if rest else None
-            action = cmd if cmd in ("take", "tick", "pause", "resume", "status", "coinbase") else "help"
-            if action == "tick" and not key:
-                if len(POOLS) == 1:
-                    key = next(iter(POOLS))
-                else:
-                    send("Укажите пул: /tick wst -2234  или  /tick cb 1351", state)
-                    continue
+            cmd = parts[0].split("@")[0].lower() if parts else ""
+            arg = parts[1] if len(parts) > 1 else None
+            action = {"/take": BTN_TAKE, "/pause": BTN_PAUSE, "/resume": BTN_RESUME,
+                      "/status": BTN_STATUS, "/tick": "set_tick"}.get(cmd, "menu")
 
         if chat != CHAT_ID:  # ignore everyone except you
             continue
-        do_action(state, action, key, arg)
+
+        if action == BTN_TAKE:
+            try:
+                t = read_tick()
+                state["last_tick"] = t
+                set_watch(state, t, "Новый тик сохранён")
+            except Exception as e:
+                send(f"❗ Не смог прочитать текущий тик ({e}). Задайте вручную: /tick <число>", state)
+        elif action == "set_tick":
+            try:
+                set_watch(state, int(arg), "Тик задан вручную")
+            except (TypeError, ValueError):
+                send("Напишите так: /tick -1122", state)
+        elif action == BTN_PAUSE:
+            state["paused"] = True
+            reset_alert(state)
+            send(f"⏸ Оповещения на паузе. Последний тик: {state['last_tick']}.", state)
+        elif action == BTN_RESUME:
+            state["paused"] = False
+            reset_alert(state)
+            try:
+                state["last_block"] = latest_block()
+            except Exception:
+                pass
+            send(f"▶️ Оповещения включены. Слежу за тиком {state['watch_tick']}.", state)
+        elif action == BTN_STATUS:
+            send(status_text(state), state)
+        else:
+            send("Кнопки ниже, или команда /tick <число>, например /tick -1122.\n\n"
+                 + status_text(state), state)
 
 
-def check_pool(state, key, head):
+def check_pool(state):
     """Scan swaps since the last check and the current tick; alert if needed."""
-    cfg, p = POOLS[key], state["pools"][key]
-    addr = cfg["address"]
-    if not p.get("pool_meta"):
-        p["pool_meta"] = read_meta(addr)
-    tick = read_tick(addr)
-    p["last_tick"] = tick
-    if p["watch_tick"] is None:
-        set_watch(state, key, tick, "Бот запущен")
-    w = p["watch_tick"]
+    tick = read_tick()
+    state["last_tick"] = tick
+    head = latest_block()
+    w = state["watch_tick"]
 
     swap_out = []
-    if p["last_block"] is None:
-        p["last_block"] = head
-    elif head > p["last_block"]:
-        start = max(p["last_block"] + 1, head - MAX_LOG_BLOCKS)
+    if state["last_block"] is None:
+        state["last_block"] = head
+    elif head > state["last_block"]:
+        start = max(state["last_block"] + 1, head - MAX_LOG_BLOCKS)
         try:
-            swap_out = [t for t in swap_ticks(addr, start, head) if t != w]
-            p["last_block"] = head
+            swap_out = [t for t in swap_ticks(start, head) if w is not None and t != w]
+            state["last_block"] = head
         except Exception as e:  # logs failed: fall back to the slot0 check only
-            print(f"{key} getLogs failed: {e}")
+            print(f"getLogs failed: {e}")
 
-    if p["paused"]:
+    if state["paused"] or w is None:
         return
 
     seen = swap_out + ([tick] if tick != w else [])
     if seen:
-        p["seen_min"] = min(seen + ([p["seen_min"]] if p["seen_min"] is not None else []))
-        p["seen_max"] = max(seen + ([p["seen_max"]] if p["seen_max"] is not None else []))
-        p["out_swaps"] += len(swap_out)
+        state["seen_min"] = min(seen + ([state["seen_min"]] if state["seen_min"] is not None else []))
+        state["seen_max"] = max(seen + ([state["seen_max"]] if state["seen_max"] is not None else []))
+        state["out_swaps"] += len(swap_out)
 
     now = time.time()
-    meta = p.get("pool_meta")
+    meta = state.get("pool_meta")
     where = ("Сейчас цена снова в тике ✅, но выходила из него." if tick == w
              else f"Сейчас тик {tick} ({'выше ⬆️' if tick > w else 'ниже ⬇️'}, сдвиг {tick - w:+d}).")
-    extra = coinbase_text(key, tick, state)
-    extra = f"\n{extra}" if extra else ""
-    if seen and not p["alert_active"]:
-        p["alert_active"] = True
-        p["last_alert_ts"] = now
-        send(f"⚠️ {title(key)} Цена вышла из тика {w}!\n{where}\n{range_text(p)}\n"
-             f"{price_text(tick, meta)}{extra}\n\n"
-             f"После ребалансировки нажмите «📍 Взять текущий тик» или пришлите /tick {key} <число>. "
-             f"«⏸ Пауза» остановит повторы.", state, key)
-    elif p["alert_active"] and now - p["last_alert_ts"] >= REPEAT_SECONDS:
-        p["last_alert_ts"] = now
-        send(f"🔁 {title(key)} Напоминание: цена выходила из тика {w}.\n{where}\n{range_text(p)}\n"
-             f"{price_text(tick, meta)}{extra}", state, key)
+    if seen and not state["alert_active"]:
+        state["alert_active"] = True
+        state["last_alert_ts"] = now
+        send(f"⚠️ Цена вышла из тика {w}!\n{where}\n{range_text(state)}\n{price_text(tick, meta)}\n\n"
+             f"После ребалансировки нажмите «📍 Взять текущий тик» или пришлите /tick <число>. "
+             f"«⏸ Пауза» остановит повторы.", state)
+    elif state["alert_active"] and now - state["last_alert_ts"] >= REPEAT_SECONDS:
+        state["last_alert_ts"] = now
+        send(f"🔁 Напоминание: цена выходила из тика {w}.\n{where}\n{range_text(state)}\n"
+             f"{price_text(tick, meta)}", state)
 
 
 # ----------------------------------------------------------------- main
@@ -491,14 +338,8 @@ def load_state():
             s = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         s = {}
-    pools = s.get("pools") or {}
-    if "watch_tick" in s and "wst" not in pools:   # migrate the one-pool state
-        pools["wst"] = {k: s[k] for k in POOL_KEYS if k in s}
-    state = {"tg_offset": s.get("tg_offset", 0), "rpc_fail_count": s.get("rpc_fail_count", 0),
-             "coinbase": s.get("coinbase") or {}, "pools": {}}
-    for k in POOLS:
-        state["pools"][k] = {**POOL_DEFAULT, **(pools.get(k) or {})}
-    return state
+    s.pop("tolerance", None)
+    return {**DEFAULT_STATE, **s}
 
 
 def save_state(state):
@@ -513,30 +354,30 @@ def main():
     state = load_state()
     deadline = time.time() + RUN_SECONDS
 
+    try:
+        if not state.get("pool_meta"):
+            state["pool_meta"] = read_meta()
+        if state["watch_tick"] is None:
+            t = read_tick()
+            state["last_tick"] = t
+            set_watch(state, t, "Бот запущен")
+    except Exception as e:
+        print(f"startup RPC error: {e}")
+
     while True:
-        refresh_coinbase(state)
         handle_updates(state, wait=0)  # answer buttons first
-        failed = False
         try:
-            head = latest_block()
+            check_pool(state)
+            state["rpc_fail_count"] = 0
         except Exception as e:
             print(f"RPC error: {e}")
-            head, failed = None, True
-        if head is not None:
-            for key in POOLS:
-                try:
-                    check_pool(state, key, head)
-                except Exception as e:
-                    print(f"{key} RPC error: {e}")
-                    failed = True
-        state["rpc_fail_count"] = state["rpc_fail_count"] + 1 if failed else 0
-        if state["rpc_fail_count"] == 10:
-            send("❗ Уже несколько минут не могу прочитать пулы (проблема с RPC). "
-                 "Пока проверяйте позиции вручную.", state)
+            state["rpc_fail_count"] += 1
+            if state["rpc_fail_count"] == 10:
+                send("❗ Уже несколько минут не могу прочитать пул (проблема с RPC). "
+                     "Пока проверяйте позицию вручную.", state)
         save_state(state)
-        for k, p in state["pools"].items():
-            print(f"{k}: tick={p['last_tick']} watch={p['watch_tick']} paused={p['paused']} "
-                  f"alert={p['alert_active']} block={p['last_block']}")
+        print(f"tick={state['last_tick']} watch={state['watch_tick']} "
+              f"paused={state['paused']} alert={state['alert_active']} block={state['last_block']}")
         remaining = deadline - time.time()
         if remaining <= 1:
             break
