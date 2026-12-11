@@ -1,19 +1,46 @@
 {
-  "watch_tick": -2234,
-  "paused": true,
-  "alert_active": false,
-  "last_alert_ts": 0,
-  "seen_min": null,
-  "seen_max": null,
-  "out_swaps": 0,
-  "last_block": 68966992,
-  "last_tick": -2234,
   "tg_offset": 800549269,
   "rpc_fail_count": 0,
-  "pool_meta": {
-    "sym0": "WETH",
-    "dec0": 18,
-    "sym1": "wstETH",
-    "dec1": 18
+  "coinbase": {
+    "rate": 1.1462752642859455,
+    "ts": 1796983876.0466416,
+    "redeem_days": "33.61",
+    "apy": "0.0335"
+  },
+  "pools": {
+    "wst": {
+      "watch_tick": -2234,
+      "paused": true,
+      "alert_active": false,
+      "last_alert_ts": 0,
+      "seen_min": null,
+      "seen_max": null,
+      "out_swaps": 0,
+      "last_block": 68968867,
+      "last_tick": -2234,
+      "pool_meta": {
+        "sym0": "WETH",
+        "dec0": 18,
+        "sym1": "wstETH",
+        "dec1": 18
+      }
+    },
+    "cb": {
+      "watch_tick": 1352,
+      "paused": false,
+      "alert_active": false,
+      "last_alert_ts": 0,
+      "seen_min": null,
+      "seen_max": null,
+      "out_swaps": 0,
+      "last_block": 68968867,
+      "last_tick": 1352,
+      "pool_meta": {
+        "sym0": "cbETH",
+        "dec0": 18,
+        "sym1": "WETH",
+        "dec1": 18
+      }
+    }
   }
 }
