@@ -1,14 +1,14 @@
 {
   "watch_tick": -2234,
-  "paused": false,
+  "paused": true,
   "alert_active": false,
   "last_alert_ts": 0,
   "seen_min": null,
   "seen_max": null,
   "out_swaps": 0,
-  "last_block": 68892128,
-  "last_tick": -2234,
-  "tg_offset": 800549266,
+  "last_block": 68893841,
+  "last_tick": -2233,
+  "tg_offset": 800549267,
   "rpc_fail_count": 0,
   "pool_meta": {
     "sym0": "WETH",
