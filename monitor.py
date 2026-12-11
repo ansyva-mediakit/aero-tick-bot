@@ -31,7 +31,7 @@ except Exception:  # pragma: no cover
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 
 POOLS = {
-    "wst": {"name": "wstETH/WETH", "address": "0x7f5964d8130D4F0c2ed9e7A4d6516bDdC218ce95"},
+    "wst": {"name": "wstETH/WETH", "address": "0x7f5964d8130D4F0c2ed9e7A4d6516bDdC218ce95", "lst": "wstETH"},
     "cb": {"name": "cbETH/WETH", "address": "0x03bf20662F76312aEc31EF28d4a024E1ECa108Af",
            "coinbase": "CBETH", "lst": "cbETH"},
 }
@@ -316,6 +316,38 @@ def set_watch(state, key, tick, reason):
          + (f"\n{extra}" if extra else "") + "\nНапишу, как только цена выйдет из этого тика.", state, key)
 
 
+def lst_dir(key, p, a, b):
+    """+1 if moving the tick from a to b makes the LST more expensive in WETH, -1 if cheaper."""
+    meta, lst = p.get("pool_meta"), POOLS[key].get("lst")
+    if not meta or not lst or a is None or b is None or a == b:
+        return 0
+    up = b > a
+    if meta["sym1"].lower() == lst.lower():   # LST is token1: its WETH price falls as tick rises
+        up = not up
+    return 1 if up else -1
+
+
+def direction_text(key, p, tick):
+    """Which side the price left the watched tick to, in plain words."""
+    lst, w = POOLS[key].get("lst"), p["watch_tick"]
+    if not lst or w is None:
+        return ""
+    def words_for(d):
+        if d > 0:
+            return f"📈 {lst} подорожал: цена ушла в сторону удорожания {lst}, позиция перелилась в WETH."
+        return f"📉 {lst} подешевел: цена ушла в сторону удешевления {lst}, позиция перелилась в {lst}."
+    d = lst_dir(key, p, w, tick)
+    if d:
+        return words_for(d)
+    lo, hi = p.get("seen_min"), p.get("seen_max")
+    dirs = {lst_dir(key, p, w, x) for x in (lo, hi) if x is not None and x != w}
+    if len(dirs) == 1:
+        return words_for(dirs.pop()) + " Сейчас цена вернулась в ваш тик."
+    if len(dirs) == 2:
+        return f"↕️ Цена ходила в обе стороны от тика ({lst} то дороже, то дешевле), сейчас снова в вашем тике."
+    return ""
+
+
 def range_text(p):
     lo, hi = p["seen_min"], p["seen_max"]
     if lo is None:
@@ -333,6 +365,7 @@ def status_text(state, key):
         lines.append("Сейчас в тике ✅" if t == w else f"Сейчас вне тика ⚠️ (сдвиг {t - w:+d})")
     if p["alert_active"]:
         lines.append("Тревога активна: цена выходила из тика. " + range_text(p))
+        lines.append(direction_text(key, p, t))
     lines.append("Оповещения: на паузе ⏸" if p["paused"] else "Оповещения: включены ▶️")
     lines.append(price_text(t, p.get("pool_meta")))
     lines.append(coinbase_text(key, t, state))
@@ -477,9 +510,12 @@ def check_pool(state, key, head):
     now = time.time()
     meta = p.get("pool_meta")
     where = ("Сейчас цена снова в тике ✅, но выходила из него." if tick == w
-             else f"Сейчас тик {tick} ({'выше ⬆️' if tick > w else 'ниже ⬇️'}, сдвиг {tick - w:+d}).")
+             else f"Сейчас тик {tick} (сдвиг {tick - w:+d} от вашего).")
     extra = coinbase_text(key, tick, state)
     extra = f"\n{extra}" if extra else ""
+    if seen:
+        dtext = direction_text(key, p, tick)
+        where = f"{dtext}\n{where}" if dtext else where
     if seen and not p["alert_active"]:
         p["alert_active"] = True
         p["last_alert_ts"] = now
