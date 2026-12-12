@@ -525,8 +525,10 @@ def check_pool(state, key, head):
              f"«⏸ Пауза» остановит повторы.", state, key)
     elif p["alert_active"] and now - p["last_alert_ts"] >= REPEAT_SECONDS:
         p["last_alert_ts"] = now
-        send(f"🔁 {title(key)} Напоминание: цена выходила из тика {w}.\n{where}\n{range_text(p)}\n"
-             f"{price_text(tick, meta)}{extra}", state, key)
+        send(f"⚠️ {title(key)} Цена вышла из тика {w}!\n{where}\n{range_text(p)}\n"
+             f"{price_text(tick, meta)}{extra}\n\n"
+             f"После ребалансировки нажмите «📍 Взять текущий тик» или пришлите /tick {key} <число>. "
+             f"«⏸ Пауза» остановит повторы.", state, key)
 
 
 # ----------------------------------------------------------------- main
