@@ -17,7 +17,7 @@
       "seen_min": null,
       "seen_max": null,
       "out_swaps": 0,
-      "last_block": 71008519,
+      "last_block": 71009918,
       "last_tick": -2231,
       "pool_meta": {
         "sym0": "WETH",
@@ -30,11 +30,11 @@
       "watch_tick": 1352,
       "paused": false,
       "alert_active": true,
-      "last_alert_ts": 1797392065.2668736,
+      "last_alert_ts": 1797392344.863783,
       "seen_min": 1351,
       "seen_max": 1351,
       "out_swaps": 4,
-      "last_block": 71008519,
+      "last_block": 71009918,
       "last_tick": 1352,
       "pool_meta": {
         "sym0": "cbETH",
