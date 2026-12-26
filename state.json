@@ -1,5 +1,5 @@
 {
-  "tg_offset": 800549481,
+  "tg_offset": 800549482,
   "rpc_fail_count": 0,
   "coinbase": {
     "rate": 1.147452339784635,
@@ -17,7 +17,7 @@
       "seen_min": null,
       "seen_max": null,
       "out_swaps": 0,
-      "last_block": 75421725,
+      "last_block": 75423233,
       "last_tick": -2246,
       "pool_meta": {
         "sym0": "WETH",
@@ -27,14 +27,14 @@
       }
     },
     "cb": {
-      "watch_tick": 1357,
+      "watch_tick": 1356,
       "paused": false,
-      "alert_active": true,
-      "last_alert_ts": 1798274580.4695058,
-      "seen_min": 1356,
-      "seen_max": 1356,
-      "out_swaps": 4,
-      "last_block": 75421725,
+      "alert_active": false,
+      "last_alert_ts": 0,
+      "seen_min": null,
+      "seen_max": null,
+      "out_swaps": 0,
+      "last_block": 75423233,
       "last_tick": 1356,
       "pool_meta": {
         "sym0": "cbETH",
