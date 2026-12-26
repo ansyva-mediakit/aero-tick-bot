@@ -2,11 +2,11 @@
   "tg_offset": 800549490,
   "rpc_fail_count": 0,
   "coinbase": {
-    "rate": 1.147452339784635,
-    "ts": 1798215521.5558784,
-    "redeem_days": "29.09",
-    "apy": "0.025",
-    "prev_rate": 1.1473788307758666
+    "rate": 1.1475244693715971,
+    "ts": 1798301712.862696,
+    "redeem_days": "28.24",
+    "apy": "0.0251",
+    "prev_rate": 1.147452339784635
   },
   "pools": {
     "wst": {
@@ -17,7 +17,7 @@
       "seen_min": null,
       "seen_max": null,
       "out_swaps": 0,
-      "last_block": 75555365,
+      "last_block": 75556842,
       "last_tick": -2245,
       "pool_meta": {
         "sym0": "WETH",
@@ -34,7 +34,7 @@
       "seen_min": null,
       "seen_max": null,
       "out_swaps": 0,
-      "last_block": 75555365,
+      "last_block": 75556842,
       "last_tick": 1357,
       "pool_meta": {
         "sym0": "cbETH",
