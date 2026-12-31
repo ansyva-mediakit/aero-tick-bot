@@ -3,7 +3,7 @@
   "rpc_fail_count": 0,
   "coinbase": {
     "rate": 1.147888735797571,
-    "ts": 1798733712.118163,
+    "ts": 1798733798.1606145,
     "redeem_days": "26.41",
     "apy": "0.0233",
     "prev_rate": 1.1478163530052605
@@ -17,7 +17,7 @@
       "seen_min": null,
       "seen_max": null,
       "out_swaps": 0,
-      "last_block": 77719866,
+      "last_block": 77721284,
       "last_tick": -2248,
       "pool_meta": {
         "sym0": "WETH",
@@ -34,7 +34,7 @@
       "seen_min": null,
       "seen_max": null,
       "out_swaps": 0,
-      "last_block": 77719866,
+      "last_block": 77721284,
       "last_tick": 1364,
       "pool_meta": {
         "sym0": "cbETH",
